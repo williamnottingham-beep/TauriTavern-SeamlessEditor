@@ -1,4 +1,4 @@
-/* Seamless Message Edit: formatted inline authoring with a raw-source escape hatch. */
+/* Seamless Message Edit: reading & editing window with formatting-safe editing. */
 
 #chat .mes_buttons .mes_edit,
 #chat .mes_button.mes_edit {
@@ -11,8 +11,9 @@ label[for="click_to_edit"].sme-hidden-setting {
     display: none !important;
 }
 
-#chat .mes_edit_buttons .mes_edit_done,
-#chat .mes_edit_buttons .mes_edit_cancel {
+/* Keep SillyTavern's native inline edit UI hidden while our reading window drives it. */
+#chat .mes.sme-editing .edit_textarea,
+#chat .mes.sme-editing .mes_edit_buttons {
     display: none !important;
 }
 
@@ -20,217 +21,532 @@ label[for="click_to_edit"].sme-hidden-setting {
     cursor: text;
 }
 
-#chat .mes.sme-editing {
-    position: relative;
-    border-radius: 12px;
-    outline: 1px solid color-mix(in srgb, var(--SmartThemeQuoteColor, #8fa7ff) 42%, transparent);
-    outline-offset: 2px;
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--SmartThemeQuoteColor, #8fa7ff) 8%, transparent);
-    transition: outline-color 160ms ease, box-shadow 160ms ease;
-    overflow-anchor: none;
+body.sme-modal-open {
+    overflow: hidden !important;
 }
 
-#chat .mes.sme-editing .mes_text {
-    cursor: auto;
-    overflow-anchor: none;
+/* Modal backdrop */
+.sme-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 9000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: clamp(10px, 2.8vh, 28px) clamp(10px, 2.8vw, 28px);
+    box-sizing: border-box;
+    background: rgba(8, 10, 16, 0.62);
+    -webkit-backdrop-filter: blur(8px);
+    backdrop-filter: blur(8px);
+    opacity: 0;
+    transition: opacity 160ms ease;
 }
 
-/* Toolbars sit in normal message flow directly above and below .mes_text.
-   This keeps controls aligned with the text column and prevents them covering content. */
-#chat .mes .sme-edit-toolbar {
-    position: relative;
-    z-index: 2;
+.sme-backdrop.sme-open {
+    opacity: 1;
+}
+
+/* Reading & Editing window */
+.sme-modal {
+    display: flex;
+    flex-direction: column;
+    width: min(880px, 100%);
+    height: min(88dvh, 940px);
+    max-height: 100%;
+    box-sizing: border-box;
+    overflow: hidden;
+    border: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor, #777) 52%, transparent);
+    border-radius: 16px;
+    background: color-mix(in srgb, var(--SmartThemeBlurTintColor, #1a1d24) 97%, #0f1116);
+    color: var(--SmartThemeBodyColor, #e8eaf0);
+    box-shadow: 0 24px 72px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(255, 255, 255, 0.04) inset;
+    transform: translateY(8px) scale(0.985);
+    transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), border-color 180ms ease;
+}
+
+.sme-backdrop.sme-open .sme-modal {
+    transform: translateY(0) scale(1);
+}
+
+.sme-modal.sme-warn-unsaved {
+    border-color: color-mix(in srgb, var(--SmartThemeQuoteColor, #ffb300) 85%, #ffb300);
+}
+
+/* Top header bar (keeps UI font separate from mirrored reading font) */
+.sme-modal-header {
+    flex: 0 0 auto;
     display: flex;
     align-items: center;
     justify-content: space-between;
     flex-wrap: wrap;
-    gap: 8px;
-    width: 100%;
-    max-width: 100%;
-    box-sizing: border-box;
-    padding: 5px 8px;
-    margin: 0;
-    border: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor, #777) 42%, transparent);
-    border-radius: 9px;
-    background: color-mix(in srgb, var(--SmartThemeBlurTintColor, #20232c) 96%, transparent);
-    box-shadow: 0 3px 10px color-mix(in srgb, #000 14%, transparent);
-    -webkit-backdrop-filter: blur(10px);
-    backdrop-filter: blur(10px);
-    color: var(--SmartThemeBodyColor, inherit);
-    font-size: 0.82rem;
+    gap: 8px 12px;
+    padding: 10px 14px;
+    border-bottom: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor, #777) 34%, transparent);
+    background: color-mix(in srgb, var(--SmartThemeBlurTintColor, #1a1d24) 90%, #0b0d12);
+    font-family: var(--mainFontFamily, inherit);
+    font-size: 0.85rem;
     line-height: 1.2;
 }
 
-#chat .mes .sme-edit-toolbar-top {
-    margin: 0 0 0.55em;
-}
-
-#chat .mes .sme-edit-toolbar-bottom {
-    margin: 0.55em 0 0;
-}
-
-#chat .sme-edit-toolbar .sme-edit-actions,
-#chat .sme-edit-toolbar .sme-action {
-    pointer-events: auto;
-}
-
-#chat .sme-editing-label,
-#chat .sme-editing-hint {
+.sme-modal-title-group {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
-    opacity: 0.78;
+    gap: 9px;
+    min-width: 0;
+    flex: 1 1 140px;
     user-select: none;
 }
 
-#chat .sme-editing-dot {
-    display: inline-block;
-    flex: 0 0 7px;
-    width: 7px;
-    height: 7px;
+.sme-status-dot {
+    flex: 0 0 8px;
+    width: 8px;
+    height: 8px;
     border-radius: 50%;
-    background: var(--SmartThemeQuoteColor, #8fa7ff);
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--SmartThemeQuoteColor, #8fa7ff) 17%, transparent);
+    background: color-mix(in srgb, var(--SmartThemeBodyColor, #ccc) 35%, transparent);
+    transition: background-color 160ms ease, box-shadow 160ms ease;
 }
 
-#chat .sme-edit-actions {
+.sme-modal.sme-dirty .sme-status-dot {
+    background: var(--SmartThemeQuoteColor, #8fa7ff);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--SmartThemeQuoteColor, #8fa7ff) 22%, transparent);
+}
+
+.sme-modal-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+    opacity: 0.9;
+}
+
+.sme-modal-mode-tag {
+    flex: 0 0 auto;
+    padding: 2px 7px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor, #777) 36%, transparent);
+    font-size: 0.7rem;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    opacity: 0.72;
+}
+
+.sme-modal-actions {
     display: inline-flex;
     align-items: center;
     justify-content: flex-end;
     flex-wrap: wrap;
-    gap: 7px;
+    gap: 6px;
     margin-left: auto;
 }
 
-#chat .sme-action {
+.sme-action {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 7px;
-    min-height: 34px;
-    padding: 7px 12px;
+    gap: 6px;
+    min-height: 33px;
+    padding: 6px 11px;
     border: 1px solid transparent;
     border-radius: 8px;
     font: inherit;
+    font-size: 0.82rem;
     font-weight: 600;
     line-height: 1;
     cursor: pointer;
-    transition: transform 140ms ease, filter 140ms ease, background-color 140ms ease, border-color 140ms ease;
+    white-space: nowrap;
+    transition: transform 130ms ease, filter 130ms ease, background-color 130ms ease, border-color 130ms ease;
 }
 
-#chat .sme-action:hover {
+.sme-action:hover {
     transform: translateY(-1px);
     filter: brightness(1.08);
 }
 
-#chat .sme-action:active {
+.sme-action:active {
     transform: translateY(0);
 }
 
-#chat .sme-action:focus-visible {
+.sme-action:focus-visible {
     outline: 2px solid var(--SmartThemeQuoteColor, #8fa7ff);
     outline-offset: 2px;
 }
 
-#chat .sme-action-save {
-    color: var(--SmartThemeEmColor, #fff);
-    background: color-mix(in srgb, var(--SmartThemeQuoteColor, #7188d9) 80%, #242936);
-    border-color: color-mix(in srgb, var(--SmartThemeQuoteColor, #7188d9) 60%, transparent);
-}
-
-#chat .sme-action-cancel,
-#chat .sme-action-source {
+.sme-action-source,
+.sme-action-find,
+.sme-action-cancel {
     color: var(--SmartThemeBodyColor, inherit);
-    background: color-mix(in srgb, var(--SmartThemeBlurTintColor, #20232c) 72%, transparent);
-    border-color: color-mix(in srgb, var(--SmartThemeBorderColor, #888) 45%, transparent);
+    background: color-mix(in srgb, var(--SmartThemeBlurTintColor, #252935) 68%, rgba(255, 255, 255, 0.04));
+    border-color: color-mix(in srgb, var(--SmartThemeBorderColor, #888) 42%, transparent);
 }
 
-#chat .sme-action-icon {
-    font-size: 1.02rem;
-    line-height: 0.9;
+.sme-action-source.is-active,
+.sme-action-find.is-active {
+    border-color: color-mix(in srgb, var(--SmartThemeQuoteColor, #8fa7ff) 75%, transparent);
+    background: color-mix(in srgb, var(--SmartThemeQuoteColor, #8fa7ff) 22%, transparent);
 }
 
-/* The formatted surface is the default editor. It reuses SillyTavern's rendered HTML,
-   so blockquotes, colors, Markdown, code blocks and theme styling stay visible. */
-#chat .sme-wysiwyg-view {
+.sme-action-save {
+    color: #14171f;
+    background: color-mix(in srgb, var(--SmartThemeQuoteColor, #7188d9) 88%, #242936);
+    border-color: color-mix(in srgb, var(--SmartThemeQuoteColor, #7188d9) 65%, transparent);
+}
+
+.sme-action-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 0.96rem;
+    line-height: 1;
+}
+
+.sme-action-icon svg {
+    width: 14px;
+    height: 14px;
     display: block;
-    width: 100%;
-    min-height: 0;
-    box-sizing: border-box;
-    padding: 0;
-    margin: 0;
-    border: 0;
-    border-radius: 0;
-    outline: none;
-    background: transparent;
-    color: inherit;
-    font: inherit;
-    line-height: inherit;
-    letter-spacing: inherit;
-    text-align: inherit;
-    overflow-wrap: anywhere;
-    caret-color: var(--SmartThemeQuoteColor, currentColor);
-    cursor: text;
-    overflow: visible;
-    transition: box-shadow 140ms ease;
 }
 
-#chat .sme-wysiwyg-view:focus {
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--SmartThemeQuoteColor, #8fa7ff) 28%, transparent);
+/* Collapsible Find & Replace bar directly below modal header */
+.sme-find-bar {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    padding: 8px 14px;
+    border-bottom: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor, #777) 30%, transparent);
+    background: color-mix(in srgb, var(--SmartThemeBlurTintColor, #1a1d24) 84%, rgba(0, 0, 0, 0.16));
+    font-family: var(--mainFontFamily, inherit);
+    font-size: 0.82rem;
+    line-height: 1.2;
 }
 
-#chat .sme-wysiwyg-view.sme-view-hidden,
-#chat .edit_textarea.sme-source-hidden {
+.sme-find-bar.sme-find-hidden {
     display: none !important;
 }
 
-#chat .mes_text > .edit_textarea:not(.sme-source-hidden) {
-    display: block;
-    width: 100%;
-    min-height: 10em;
-    box-sizing: border-box;
-    padding: 8px 10px;
-    margin: 0;
-    border: 1px solid color-mix(in srgb, var(--SmartThemeQuoteColor, #8fa7ff) 42%, var(--SmartThemeBorderColor, #777));
-    border-radius: 10px;
-    background: color-mix(in srgb, var(--SmartThemeBlurTintColor, #1e2028) 92%, transparent);
-    color: var(--SmartThemeBodyColor, inherit);
-    font-family: var(--monoFontFamily, monospace);
-    font-size: 0.94em;
-    line-height: 1.55;
-    resize: vertical;
+.sme-find-row {
+    display: inline-flex;
+    align-items: center;
+    flex: 1 1 240px;
+    gap: 5px;
+    min-width: 0;
 }
 
-#chat .mes_text > .edit_textarea:focus {
+.sme-find-input,
+.sme-replace-input {
+    flex: 1 1 120px;
+    min-width: 80px;
+    height: 30px;
+    box-sizing: border-box;
+    padding: 4px 9px;
+    margin: 0;
+    border: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor, #777) 44%, transparent);
+    border-radius: 7px;
+    background: color-mix(in srgb, var(--SmartThemeBlurTintColor, #14171e) 82%, rgba(0, 0, 0, 0.22));
+    color: var(--SmartThemeBodyColor, inherit);
+    font: inherit;
+    line-height: 1.2;
+}
+
+.sme-find-input:focus,
+.sme-replace-input:focus {
+    outline: none;
+    border-color: var(--SmartThemeQuoteColor, #8fa7ff);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--SmartThemeQuoteColor, #8fa7ff) 18%, transparent);
+}
+
+.sme-find-count {
+    flex: 0 0 auto;
+    min-width: 3.1em;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+    opacity: 0.78;
+    user-select: none;
+    white-space: nowrap;
+}
+
+.sme-find-count:empty {
+    display: none;
+}
+
+.sme-find-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    height: 30px;
+    min-width: 28px;
+    padding: 0 8px;
+    border: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor, #888) 40%, transparent);
+    border-radius: 7px;
+    background: color-mix(in srgb, var(--SmartThemeBlurTintColor, #252935) 70%, rgba(255, 255, 255, 0.04));
+    color: var(--SmartThemeBodyColor, inherit);
+    font: inherit;
+    font-weight: 600;
+    line-height: 1;
+    cursor: pointer;
+    transition: filter 130ms ease, background-color 130ms ease, border-color 130ms ease;
+}
+
+.sme-find-btn:hover:not(:disabled) {
+    filter: brightness(1.1);
+}
+
+.sme-find-btn:focus-visible {
+    outline: 2px solid var(--SmartThemeQuoteColor, #8fa7ff);
+    outline-offset: 1px;
+}
+
+.sme-find-btn:disabled {
+    opacity: 0.4;
+    cursor: default;
+}
+
+.sme-find-case.is-active {
+    border-color: color-mix(in srgb, var(--SmartThemeQuoteColor, #8fa7ff) 78%, transparent);
+    background: color-mix(in srgb, var(--SmartThemeQuoteColor, #8fa7ff) 24%, transparent);
+}
+
+.sme-find-close {
+    min-width: 28px;
+    padding: 0 6px;
+    font-size: 1rem;
+}
+
+/* Scrollable reading body */
+.sme-modal-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+    padding: clamp(20px, 4vh, 44px) clamp(18px, 5vw, 56px);
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+}
+
+.sme-modal-body.sme-source-body {
+    padding: clamp(12px, 2.4vh, 22px) clamp(12px, 2.8vw, 26px);
+    overflow: hidden;
+}
+
+.sme-modal-content {
+    width: 100%;
+    max-width: 72ch;
+    margin: 0 auto;
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+}
+
+.sme-modal-body.sme-source-body .sme-modal-content {
+    max-width: 100%;
+}
+
+/* Formatted reading & editing surface.
+   Keep structural defaults locked, and put typography/color defaults inside :where()
+   so mirrored chat styles and user Custom CSS always win without being overridden. */
+.sme-wysiwyg-view {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    max-width: none !important;
+    height: auto !important;
+    min-height: 100% !important;
+    max-height: none !important;
+    overflow: visible !important;
+    box-sizing: border-box;
+    padding: 0 0 2.5rem;
+    margin: 0;
+    border: 0;
+    outline: none;
+    background: transparent;
+    overflow-wrap: anywhere;
+    caret-color: var(--SmartThemeQuoteColor, currentColor);
+    cursor: text;
+}
+
+/* Prevent browser UA curly quotes around SillyTavern's <q>"..."</q> elements. */
+.sme-wysiwyg-view q {
+    quotes: none;
+}
+
+.sme-wysiwyg-view q::before,
+.sme-wysiwyg-view q::after {
+    content: none !important;
+}
+
+:where(.sme-wysiwyg-view) {
+    color: var(--SmartThemeBodyColor, inherit);
+    font-family: var(--mainFontFamily, inherit);
+    line-height: 1.65;
+}
+
+:where(.sme-wysiwyg-view p) {
+    margin: 0 0 1em;
+}
+
+:where(.sme-wysiwyg-view p:last-child) {
+    margin-bottom: 0;
+}
+
+:where(.sme-wysiwyg-view q) {
+    color: var(--SmartThemeQuoteColor, inherit);
+}
+
+:where(.sme-wysiwyg-view em, .sme-wysiwyg-view i) {
+    color: var(--SmartThemeEmColor, inherit);
+}
+
+:where(.sme-wysiwyg-view u) {
+    color: var(--SmartThemeUnderlineColor, inherit);
+}
+
+:where(.sme-wysiwyg-view blockquote) {
+    margin: 1em 0;
+    padding: 0.35em 0 0.35em 1em;
+    border-left: 3px solid color-mix(in srgb, var(--SmartThemeQuoteColor, #8fa7ff) 65%, transparent);
+    opacity: 0.92;
+}
+
+:where(.sme-wysiwyg-view pre) {
+    padding: 12px 14px;
+    border-radius: 9px;
+    border: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor, #777) 35%, transparent);
+    background: color-mix(in srgb, #000 28%, transparent);
+    overflow-x: auto;
+    font-family: var(--monoFontFamily, monospace);
+    font-size: 0.9em;
+    line-height: 1.5;
+}
+
+:where(.sme-wysiwyg-view code) {
+    font-family: var(--monoFontFamily, monospace);
+    font-size: 0.92em;
+}
+
+:where(.sme-wysiwyg-view hr) {
+    border: 0;
+    border-top: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor, #777) 40%, transparent);
+    margin: 1.4em 0;
+}
+
+.sme-wysiwyg-view.sme-hidden,
+.sme-source-textarea.sme-hidden {
+    display: none !important;
+}
+
+/* Raw source editor inside modal */
+.sme-source-textarea {
+    display: block;
+    flex: 1 1 auto;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    box-sizing: border-box;
+    padding: 14px 16px;
+    margin: 0;
+    border: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor, #777) 42%, transparent);
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--SmartThemeBlurTintColor, #14171e) 86%, rgba(0, 0, 0, 0.22));
+    color: var(--SmartThemeBodyColor, inherit);
+    font-family: var(--monoFontFamily, monospace);
+    font-size: 0.94rem;
+    line-height: 1.6;
+    resize: none;
+    overflow-y: auto;
+}
+
+.sme-source-textarea:focus {
     outline: none;
     border-color: var(--SmartThemeQuoteColor, #8fa7ff);
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--SmartThemeQuoteColor, #8fa7ff) 14%, transparent);
 }
 
-@media (max-width: 600px) {
-    #chat .mes .sme-edit-toolbar {
-        gap: 4px;
-        padding: 5px;
-        max-width: 100%;
+/* Non-destructive search match highlights in formatted mode */
+::highlight(sme-find-match) {
+    background-color: rgba(255, 213, 79, 0.30);
+    color: inherit;
+}
+
+::highlight(sme-find-active) {
+    background-color: rgba(255, 152, 0, 0.78);
+    color: #111;
+}
+
+/* Mobile / narrow screens */
+@media (max-width: 640px) {
+    .sme-backdrop {
+        padding: 0;
     }
 
-    #chat .sme-editing-label,
-    #chat .sme-editing-hint {
-        display: none;
+    .sme-modal {
+        width: 100vw;
+        height: 100dvh;
+        max-height: 100dvh;
+        border-radius: 0;
+        border: 0;
     }
 
-    #chat .sme-action {
-        min-height: 32px;
+    .sme-modal-header {
+        padding: 8px 10px;
+        gap: 6px;
+    }
+
+    .sme-modal-title-group {
+        flex: 1 1 100%;
+    }
+
+    .sme-modal-actions {
+        width: 100%;
+        justify-content: space-between;
+        margin-left: 0;
+        gap: 5px;
+    }
+
+    .sme-action {
+        flex: 1 1 auto;
+        min-height: 34px;
         padding: 6px 8px;
+        font-size: 0.78rem;
         gap: 4px;
+    }
+
+    .sme-find-bar {
+        padding: 7px 10px;
+        gap: 5px;
+    }
+
+    .sme-find-row {
+        flex: 1 1 100%;
+        gap: 4px;
+    }
+
+    .sme-find-btn {
+        height: 28px;
+        padding: 0 7px;
+        font-size: 0.78rem;
+    }
+
+    .sme-find-input,
+    .sme-replace-input {
+        height: 28px;
         font-size: 0.8rem;
+    }
+
+    .sme-modal-body {
+        padding: 18px 16px;
     }
 }
 
 @media (prefers-reduced-motion: reduce) {
-    #chat .mes.sme-editing,
-    #chat .sme-action,
-    #chat .sme-wysiwyg-view {
+    .sme-backdrop,
+    .sme-modal,
+    .sme-status-dot,
+    .sme-action,
+    .sme-find-btn {
         transition: none !important;
     }
 }
