@@ -1,7 +1,7 @@
 (() => {
     'use strict';
 
-    const MODULE = 'Seamless Message Edit';
+    const MODULE = 'Expanded Text Editor';
     const CHAT_SELECTOR = '#chat';
     const EDITOR_SELECTOR = '.edit_textarea';
     const HIGHLIGHT_MATCH = 'sme-find-match';
@@ -1364,12 +1364,12 @@
         return btn;
     }
 
-    function buildModalSession(messageElement, editor, initialHtml, clickTextOffset, styleMirror) {
-        const backdrop = document.createElement('div');
+    function buildModalSession(messageElement, editor, initialHtml, clickTextOffset, styleMirror, options = {}) {
+        const isTextareaSession = Boolean(options.isTextareaSession);
+        const backdrop = document.createElement('dialog');
         backdrop.className = 'sme-backdrop';
-        backdrop.setAttribute('role', 'dialog');
         backdrop.setAttribute('aria-modal', 'true');
-        backdrop.setAttribute('aria-label', 'Message reader and editor');
+        backdrop.setAttribute('aria-label', isTextareaSession ? 'Expanded text editor' : 'Message reader and editor');
 
         // Scoped mirrored styles (cleaned up automatically when backdrop is removed).
         if (styleMirror.computedCss) {
@@ -1399,10 +1399,10 @@
         statusDot.setAttribute('aria-hidden', 'true');
         const titleText = document.createElement('span');
         titleText.className = 'sme-modal-title';
-        titleText.textContent = getMessageTitle(messageElement);
+        titleText.textContent = isTextareaSession ? getTextareaTitle(editor) : getMessageTitle(messageElement);
         const modeTag = document.createElement('span');
         modeTag.className = 'sme-modal-mode-tag';
-        modeTag.textContent = 'Reading';
+        modeTag.textContent = isTextareaSession ? 'Editing' : 'Reading';
         titleGroup.append(statusDot, titleText, modeTag);
 
         const actions = document.createElement('div');
@@ -1506,7 +1506,8 @@
             sourceTextarea,
             originalRawAtOpen: editor.value,
             initialRaw: editor.value,
-            sourceMode: false,
+            sourceMode: isTextareaSession,
+            isTextareaSession,
             findOpen: false,
             viewDirty: false,
             sourceDirty: false,
@@ -1527,7 +1528,11 @@
             },
         };
 
-        resetFormattedBaseline(session, editor.value);
+        if (isTextareaSession) {
+            updateModeUi(session);
+        } else {
+            resetFormattedBaseline(session, editor.value);
+        }
 
         // Wire editing events
         view.addEventListener('input', () => {
@@ -1540,7 +1545,10 @@
 
         sourceTextarea.addEventListener('input', () => {
             session.sourceDirty = true;
-            if (sourceTextarea.value !== session.originalRawAtOpen) {
+            if (session.isTextareaSession) {
+                session.isDirty = sourceTextarea.value !== session.originalRawAtOpen;
+                session.modal.classList.toggle('sme-dirty', session.isDirty);
+            } else if (sourceTextarea.value !== session.originalRawAtOpen) {
                 markDirty(session);
             }
             if (session.findOpen && session.findState.query) {
@@ -1604,6 +1612,11 @@
             attemptCancel(session, true);
         });
 
+        backdrop.addEventListener('cancel', event => {
+            event.preventDefault();
+            attemptCancel(session, false);
+        });
+
         return session;
     }
 
@@ -1612,7 +1625,8 @@
         session.view.classList.toggle('sme-hidden', isSource);
         session.sourceTextarea.classList.toggle('sme-hidden', !isSource);
         session.modalBody.classList.toggle('sme-source-body', isSource);
-        session.modeTag.textContent = isSource ? 'Source' : 'Reading';
+        session.sourceToggleBtn.classList.toggle('sme-hidden', Boolean(session.isTextareaSession));
+        session.modeTag.textContent = session.isTextareaSession ? 'Editing' : (isSource ? 'Source' : 'Reading');
         session.sourceToggleBtn.classList.toggle('is-active', isSource);
         session.sourceToggleBtn.setAttribute('aria-pressed', String(isSource));
         const label = isSource ? 'Formatted' : 'Source';
@@ -1624,7 +1638,7 @@
     }
 
     async function toggleSourceMode(session) {
-        if (session.closing) return;
+        if (session.closing || session.isTextareaSession) return;
 
         if (!session.sourceMode) {
             const rawOffsetRatio = getCaretTextOffset(session.view) / Math.max(1, getTextNodeLength(session.view));
@@ -1671,15 +1685,36 @@
         session.viewObserver?.disconnect();
         clearHighlights();
         document.body.classList.remove('sme-modal-open');
-        session.messageElement.classList.remove('sme-editing');
+        session.messageElement?.classList.remove('sme-editing');
         session.backdrop.classList.remove('sme-open');
         if (activeSession === session) activeSession = null;
 
-        const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-        if (reduceMotion) {
-            session.backdrop.remove();
-        } else {
-            setTimeout(() => session.backdrop.remove(), 180);
+        try {
+            if (session.backdrop.open) session.backdrop.close();
+        } catch {
+            // Ignore if not a native open dialog.
+        }
+        session.backdrop.remove();
+    }
+
+    function writeTextareaValue(textarea, value) {
+        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+        if (setter) setter.call(textarea, value);
+        else textarea.value = value;
+        textarea.dispatchEvent(new Event('input', { bubbles: true }));
+        textarea.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+
+    function restoreTextareaFocus(textarea, caretPos) {
+        if (!textarea?.isConnected) return;
+        try {
+            textarea.focus({ preventScroll: true });
+            if (typeof caretPos === 'number') {
+                const clamped = clamp(caretPos, 0, textarea.value.length);
+                textarea.setSelectionRange(clamped, clamped);
+            }
+        } catch {
+            // Ignore focus errors if element cannot be focused.
         }
     }
 
@@ -1688,6 +1723,17 @@
         const finalRaw = session.sourceMode
             ? session.sourceTextarea.value
             : resolveFormattedRaw(session);
+
+        if (session.isTextareaSession) {
+            const target = session.editor;
+            const caretPos = session.sourceTextarea.selectionStart ?? finalRaw.length;
+            teardownSession(session);
+            if (target?.isConnected) {
+                writeTextareaValue(target, finalRaw);
+                restoreTextareaFocus(target, caretPos);
+            }
+            return;
+        }
 
         if (session.editor.isConnected) {
             session.editor.value = finalRaw;
@@ -1701,6 +1747,12 @@
         if (session.closing) return;
         if (!skipConfirm && session.isDirty) {
             if (!window.confirm('Discard unsaved changes?')) return;
+        }
+        if (session.isTextareaSession) {
+            const target = session.editor;
+            teardownSession(session);
+            restoreTextareaFocus(target);
+            return;
         }
         const cancelButton = session.messageElement.querySelector('.mes_edit_cancel');
         teardownSession(session);
@@ -1811,6 +1863,7 @@
         if (event.key === 'Escape') {
             event.preventDefault();
             event.stopPropagation();
+            event.stopImmediatePropagation?.();
             if (session.findOpen && session.findBar.contains(event.target)) {
                 closeFind(session, true);
             } else {
@@ -1819,15 +1872,251 @@
         }
     }
 
+    function getTextareaTitle(textarea) {
+        if (!textarea) return 'Text Editor';
+        if (textarea.id === 'send_textarea') return 'Compose Message';
+        if (textarea.id === 'customCSS') return 'Custom CSS';
+
+        const explicitLabel = textarea.labels?.[0]?.textContent?.trim()
+            || (textarea.id ? document.querySelector(`label[for="${CSS.escape(textarea.id)}"]`)?.textContent?.trim() : '');
+        if (explicitLabel && explicitLabel.length <= 60) return explicitLabel;
+
+        const ariaLabel = textarea.getAttribute('aria-label')?.trim();
+        if (ariaLabel && ariaLabel.length <= 60) return ariaLabel;
+
+        const prevLabel = textarea.previousElementSibling?.matches?.('label, h3, h4, small, .title_restorable')
+            ? textarea.previousElementSibling.textContent?.trim()
+            : '';
+        if (prevLabel && prevLabel.length <= 50) return prevLabel;
+
+        const parentLabel = textarea.parentElement?.querySelector?.(':scope > label, :scope > h3, :scope > h4, :scope > .title_restorable')?.textContent?.trim();
+        if (parentLabel && parentLabel.length <= 50) return parentLabel;
+
+        if (textarea.name === 'content') return 'World Info Content';
+        if (textarea.closest('#qr--set-qrList, .qr--item') || textarea.matches('.qr--input, .qr--message')) return 'Quick Reply';
+
+        const placeholder = textarea.getAttribute('placeholder')?.trim();
+        if (placeholder && placeholder.length <= 40) return placeholder;
+
+        return 'Text Editor';
+    }
+
+    function isLargeEditableTextarea(textarea) {
+        if (!(textarea instanceof HTMLTextAreaElement)) return false;
+        if (!textarea.isConnected || textarea.readOnly || textarea.disabled) return false;
+        if (textarea.closest('.sme-backdrop')) return false;
+        if (textarea.id === 'send_textarea') return false;
+        if (textarea.matches(EDITOR_SELECTOR) && textarea.closest(CHAT_SELECTOR)) return false;
+        if (textarea.closest('.CodeMirror, .cm-editor, .ace_editor, .monaco-editor')) return false;
+        if (textarea.matches('[name="comment"], [name="key"], [name="keysecondary"], [type="search"], [class*="search" i], [id*="search" i]')) {
+            return false;
+        }
+
+        const style = getComputedStyle(textarea);
+        if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+
+        const rect = textarea.getBoundingClientRect();
+        if (rect.width < 120 || rect.height < 36) return false;
+
+        if (textarea.matches([
+            '#customCSS',
+            'textarea[name="content"]',
+            '.qr--input',
+            '.qr--message',
+            '#qr--set-qrList textarea',
+            '.world_entry_form textarea[name="content"]',
+            '.completion_prompt_manager_popup_entry_form textarea',
+            '#description_textarea',
+            '#personality_textarea',
+            '#scenario_textarea',
+            '#firstmessage_textarea',
+            '#mes_example_textarea',
+            '#creator_notes_textarea',
+            '#system_prompt_textarea',
+            '#post_history_instructions_textarea',
+            '#depth_prompt_prompt',
+            '#character_note',
+            '#extension_floating_prompt',
+            '#persona_description',
+        ].join(','))) {
+            return true;
+        }
+
+        if (textarea.rows >= 3) return true;
+        if (rect.height >= 50 && rect.width >= 140) return true;
+        if (textarea.value.length >= 120 || textarea.scrollHeight > textarea.clientHeight + 16) return true;
+
+        return false;
+    }
+
+    function scrollTextareaOffsetIntoView(textarea, offset) {
+        if (textarea.scrollHeight <= textarea.clientHeight + 1 || offset <= 0) return;
+
+        const style = getComputedStyle(textarea);
+        const mirror = document.createElement('div');
+        mirror.style.position = 'fixed';
+        mirror.style.visibility = 'hidden';
+        mirror.style.pointerEvents = 'none';
+        mirror.style.left = '-9999px';
+        mirror.style.top = '0';
+        mirror.style.boxSizing = style.boxSizing;
+        mirror.style.width = `${textarea.clientWidth}px`;
+        mirror.style.padding = style.padding;
+        mirror.style.border = style.border;
+        mirror.style.font = style.font;
+        mirror.style.letterSpacing = style.letterSpacing;
+        mirror.style.lineHeight = style.lineHeight;
+        mirror.style.whiteSpace = 'pre-wrap';
+        mirror.style.wordBreak = 'break-word';
+        mirror.style.overflowWrap = 'break-word';
+        mirror.textContent = textarea.value.slice(0, offset);
+
+        const marker = document.createElement('span');
+        marker.textContent = textarea.value.slice(offset, offset + 1) || ' ';
+        mirror.append(marker);
+        document.body.append(mirror);
+
+        const markerTop = marker.offsetTop;
+        const markerHeight = marker.offsetHeight || 18;
+        mirror.remove();
+
+        if (markerTop < textarea.scrollTop + 24 || markerTop + markerHeight > textarea.scrollTop + textarea.clientHeight - 24) {
+            textarea.scrollTop = Math.max(0, markerTop - textarea.clientHeight * 0.35);
+        }
+    }
+
+    function openTextareaWindow(textarea, caretOffset = 0) {
+        if (activeSession || !textarea?.isConnected) return;
+
+        const safeOffset = clamp(caretOffset, 0, textarea.value.length);
+        const session = buildModalSession(null, textarea, '', safeOffset, {}, { isTextareaSession: true });
+        activeSession = session;
+        document.body.append(session.backdrop);
+        try {
+            if (!session.backdrop.open) session.backdrop.showModal();
+        } catch {
+            // Fallback if showModal is unsupported.
+        }
+        document.body.classList.add('sme-modal-open');
+        ensureReadableSaveButton(session.saveBtn);
+
+        requestAnimationFrame(() => {
+            session.backdrop.classList.add('sme-open');
+            session.sourceTextarea.focus({ preventScroll: true });
+            session.sourceTextarea.setSelectionRange(safeOffset, safeOffset);
+            scrollTextareaOffsetIntoView(session.sourceTextarea, safeOffset);
+        });
+    }
+
+    function onDocumentClick(event) {
+        if (activeSession) return;
+        if (!(event.target instanceof HTMLTextAreaElement)) return;
+        const textarea = event.target;
+        if (!isLargeEditableTextarea(textarea)) return;
+        if (textarea.selectionStart !== textarea.selectionEnd) return;
+
+        const rect = textarea.getBoundingClientRect();
+        if (
+            event.clientX - rect.left - textarea.clientLeft > textarea.clientWidth
+            || event.clientY - rect.top - textarea.clientTop > textarea.clientHeight
+        ) {
+            return;
+        }
+        if (rect.right - event.clientX <= 18 && rect.bottom - event.clientY <= 18) {
+            return;
+        }
+
+        const caretOffset = textarea.selectionStart ?? 0;
+        openTextareaWindow(textarea, caretOffset);
+    }
+
+    function makeExpandIconSvg() {
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('viewBox', '0 0 24 24');
+        svg.setAttribute('fill', 'none');
+        svg.setAttribute('stroke', 'currentColor');
+        svg.setAttribute('stroke-width', '2.2');
+        svg.setAttribute('stroke-linecap', 'round');
+        svg.setAttribute('stroke-linejoin', 'round');
+
+        const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        path.setAttribute('d', 'M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7');
+        svg.append(path);
+        return svg;
+    }
+
+    function ensureSendExpandButton() {
+        const sendTextarea = document.querySelector('#send_textarea');
+        if (!sendTextarea) return;
+        const existing = document.getElementById('sme_send_expand');
+        if (existing?.isConnected) return;
+
+        const btn = document.createElement('div');
+        btn.id = 'sme_send_expand';
+        btn.className = 'sme-send-expand-btn interactable';
+        btn.setAttribute('role', 'button');
+        btn.tabIndex = 0;
+        btn.title = 'Open Expanded Text Editor';
+        btn.setAttribute('aria-label', 'Open Expanded Text Editor');
+        btn.append(makeExpandIconSvg());
+
+        btn.addEventListener('click', event => {
+            event.preventDefault();
+            event.stopPropagation();
+            const target = document.querySelector('#send_textarea');
+            if (!target || activeSession) return;
+            const caretOffset = target.selectionStart ?? target.value.length;
+            openTextareaWindow(target, caretOffset);
+        });
+        btn.addEventListener('keydown', event => {
+            if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                btn.click();
+            }
+        });
+
+        const rightSendForm = document.querySelector('#rightSendForm');
+        const sendButton = document.querySelector('#send_but');
+        if (rightSendForm) {
+            if (sendButton && sendButton.parentElement === rightSendForm) {
+                rightSendForm.insertBefore(btn, sendButton);
+            } else {
+                rightSendForm.prepend(btn);
+            }
+            return;
+        }
+
+        const leftSendForm = document.querySelector('#leftSendForm');
+        if (leftSendForm) {
+            leftSendForm.append(btn);
+            return;
+        }
+
+        sendTextarea.insertAdjacentElement('afterend', btn);
+    }
+
     function installSettingsObserver() {
         hideClickToEditSetting();
+        ensureSendExpandButton();
         settingsObserver?.disconnect();
         settingsObserver = new MutationObserver(records => {
-            const settingAdded = records.some(record => Array.from(record.addedNodes).some(node => {
-                if (!(node instanceof Element)) return false;
-                return node.id === 'click_to_edit' || node.matches?.('label[for="click_to_edit"]') || !!node.querySelector?.('#click_to_edit');
-            }));
-            if (settingAdded) hideClickToEditSetting();
+            let needClickToEditCheck = false;
+            let needSendButtonCheck = false;
+            for (const record of records) {
+                for (const node of record.addedNodes) {
+                    if (!(node instanceof Element)) continue;
+                    if (node.id === 'click_to_edit' || node.matches?.('label[for="click_to_edit"]') || node.querySelector?.('#click_to_edit')) {
+                        needClickToEditCheck = true;
+                    }
+                    if (node.id === 'send_textarea' || node.id === 'rightSendForm' || node.querySelector?.('#send_textarea, #rightSendForm')) {
+                        needSendButtonCheck = true;
+                    }
+                }
+            }
+            if (needClickToEditCheck) hideClickToEditSetting();
+            if (needSendButtonCheck || !document.getElementById('sme_send_expand')?.isConnected) {
+                ensureSendExpandButton();
+            }
         });
         if (document.body) settingsObserver.observe(document.body, { childList: true, subtree: true });
     }
@@ -1843,8 +2132,9 @@
         initialized = true;
         installSettingsObserver();
         chatElement.addEventListener('click', onChatClick);
+        document.addEventListener('click', onDocumentClick);
         document.addEventListener('keydown', onDocumentKeydown, true);
-        log('Ready. Click any message body to open the reading & editing window.');
+        log('Ready. Click any message body or large text box to open the editor.');
     }
 
     function boot() {
