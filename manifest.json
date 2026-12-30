@@ -1,5 +1,5 @@
 {
-  "display_name": "Expanded Text Editor",
+  "display_name": "Seamless Message Edit",
   "loading_order": 50,
   "js": "index.js",
   "css": "style.css",

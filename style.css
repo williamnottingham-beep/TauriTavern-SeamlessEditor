@@ -1,4 +1,4 @@
-/* Expanded Text Editor: reading & editing window with formatting-safe editing. */
+/* Seamless Message Edit: reading & editing window with formatting-safe editing. */
 
 #chat .mes_buttons .mes_edit,
 #chat .mes_button.mes_edit {
@@ -549,49 +549,4 @@ body.sme-modal-open {
     .sme-find-btn {
         transition: none !important;
     }
-}
-
-/* Dialog top-layer support & Expanded Text Editor additions */
-dialog.sme-backdrop {
-    max-width: none;
-    max-height: none;
-    width: 100%;
-    height: 100%;
-    margin: 0;
-    border: 0;
-    color: inherit;
-}
-
-dialog.sme-backdrop:not([open]) {
-    display: none;
-}
-
-dialog.sme-backdrop::backdrop {
-    background: transparent;
-}
-
-.sme-action.sme-hidden {
-    display: none !important;
-}
-
-.sme-send-expand-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    cursor: pointer;
-    opacity: 0.78;
-    color: inherit;
-    transition: opacity 150ms ease, transform 150ms ease;
-}
-
-.sme-send-expand-btn:hover {
-    opacity: 1;
-}
-
-.sme-send-expand-btn svg {
-    width: 1em;
-    height: 1em;
-    min-width: 15px;
-    min-height: 15px;
-    display: block;
 }
