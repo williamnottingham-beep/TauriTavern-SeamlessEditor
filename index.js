@@ -127,6 +127,9 @@
     }
 
     function getMessageTitle(messageElement) {
+        if (!messageElement) {
+            return context?.name1 || 'Compose Message';
+        }
         const index = getMessageIndex(messageElement);
         const chatMessage = index >= 0 ? context?.chat?.[index] : null;
         const name = chatMessage?.name
@@ -476,6 +479,16 @@
 
     async function formatSource(raw, messageElement) {
         const formatter = await getFormatter();
+        if (!messageElement) {
+            if (!raw) return '';
+            if (!formatter) return basicMarkdownPreview(raw);
+            try {
+                return formatter(raw, context?.name1 || '', false, true, -1, {}, false);
+            } catch (error) {
+                console.warn(`[${MODULE}] Message formatting failed; using a basic preview.`, error);
+                return basicMarkdownPreview(raw);
+            }
+        }
         const index = getMessageIndex(messageElement);
         const message = context?.chat?.[index];
         if (!message || !formatter) return basicMarkdownPreview(raw);
@@ -1467,6 +1480,7 @@
         view.setAttribute('role', 'textbox');
         view.setAttribute('aria-multiline', 'true');
         view.setAttribute('aria-label', 'Formatted message editor');
+        if (!messageElement) view.setAttribute('data-placeholder', 'Type a message...');
         view.spellcheck = true;
         view.innerHTML = initialHtml;
 
@@ -1482,6 +1496,7 @@
         backdrop.append(modal);
 
         const session = {
+            isComposer: !messageElement,
             messageElement,
             editor,
             backdrop,
@@ -1671,7 +1686,7 @@
         session.viewObserver?.disconnect();
         clearHighlights();
         document.body.classList.remove('sme-modal-open');
-        session.messageElement.classList.remove('sme-editing');
+        session.messageElement?.classList.remove('sme-editing');
         session.backdrop.classList.remove('sme-open');
         if (activeSession === session) activeSession = null;
 
@@ -1691,10 +1706,18 @@
 
         if (session.editor.isConnected) {
             session.editor.value = finalRaw;
+            if (session.isComposer) {
+                session.editor.dispatchEvent(new Event('input', { bubbles: true }));
+                session.editor.dispatchEvent(new Event('change', { bubbles: true }));
+            }
         }
-        const doneButton = session.messageElement.querySelector('.mes_edit_done');
+        const doneButton = session.messageElement?.querySelector('.mes_edit_done');
         teardownSession(session);
-        doneButton?.click();
+        if (session.isComposer) {
+            if (session.editor.isConnected) session.editor.focus({ preventScroll: true });
+        } else {
+            doneButton?.click();
+        }
     }
 
     function attemptCancel(session, skipConfirm = false) {
@@ -1702,9 +1725,13 @@
         if (!skipConfirm && session.isDirty) {
             if (!window.confirm('Discard unsaved changes?')) return;
         }
-        const cancelButton = session.messageElement.querySelector('.mes_edit_cancel');
+        const cancelButton = session.messageElement?.querySelector('.mes_edit_cancel');
         teardownSession(session);
-        cancelButton?.click();
+        if (session.isComposer) {
+            if (session.editor.isConnected) session.editor.focus({ preventScroll: true });
+        } else {
+            cancelButton?.click();
+        }
     }
 
     function waitForEditor(messageElement, timeoutMs = 2500) {
@@ -1728,6 +1755,87 @@
             observer.observe(messageElement, { childList: true, subtree: true });
             timeoutId = setTimeout(() => finish(messageElement.querySelector(EDITOR_SELECTOR)), timeoutMs);
         });
+    }
+
+    function makeExpandIconSvg() {
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('viewBox', '0 0 24 24');
+        svg.setAttribute('fill', 'none');
+        svg.setAttribute('stroke', 'currentColor');
+        svg.setAttribute('stroke-width', '2.1');
+        svg.setAttribute('stroke-linecap', 'round');
+        svg.setAttribute('stroke-linejoin', 'round');
+
+        for (const d of ['M15 3h6v6', 'M9 21H3v-6', 'M21 3l-7 7', 'M3 21l7-7']) {
+            const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+            path.setAttribute('d', d);
+            svg.append(path);
+        }
+        return svg;
+    }
+
+    async function openComposerWindow() {
+        if (activeSession) return;
+        const composer = document.querySelector('#send_textarea');
+        if (!composer) return;
+
+        const raw = composer.value || '';
+        const caretRatio = raw.length > 0 && typeof composer.selectionEnd === 'number'
+            ? clamp(composer.selectionEnd / raw.length, 0, 1)
+            : 1;
+
+        const sampleMesText = document.querySelector('#chat .mes[is_user="true"] .mes_text')
+            || document.querySelector('#chat .mes .mes_text');
+        const styleMirror = sampleMesText
+            ? captureStyleMirror(sampleMesText)
+            : { computedCss: '', customCss: '' };
+
+        const initialHtml = await formatSource(raw, null);
+        if (activeSession) return;
+
+        const session = buildModalSession(null, composer, initialHtml, 0, styleMirror);
+        activeSession = session;
+        document.body.append(session.backdrop);
+        document.body.classList.add('sme-modal-open');
+        ensureReadableSaveButton(session.saveBtn);
+
+        requestAnimationFrame(() => {
+            session.backdrop.classList.add('sme-open');
+            session.view.focus({ preventScroll: true });
+            const targetOffset = Math.round(caretRatio * getTextNodeLength(session.view));
+            const range = setCaretAtTextOffset(session.view, targetOffset);
+            const rect = range.getBoundingClientRect();
+            const bodyRect = session.modalBody.getBoundingClientRect();
+            if (rect && rect.height > 0 && (rect.top < bodyRect.top + 48 || rect.bottom > bodyRect.bottom - 48)) {
+                session.modalBody.scrollTop += rect.top - (bodyRect.top + bodyRect.height * 0.3);
+            }
+        });
+    }
+
+    function ensureComposerExpandButton() {
+        const rightSendForm = document.querySelector('#rightSendForm');
+        if (!rightSendForm || rightSendForm.querySelector('#sme_expand_composer')) return;
+
+        const btn = document.createElement('div');
+        btn.id = 'sme_expand_composer';
+        btn.className = 'sme-composer-expand interactable';
+        btn.setAttribute('role', 'button');
+        btn.setAttribute('tabindex', '0');
+        btn.title = 'Expand message editor';
+        btn.setAttribute('aria-label', 'Expand message editor');
+        btn.append(makeExpandIconSvg());
+
+        const trigger = event => {
+            event.preventDefault();
+            event.stopPropagation();
+            void openComposerWindow();
+        };
+        btn.addEventListener('click', trigger);
+        btn.addEventListener('keydown', event => {
+            if (event.key === 'Enter' || event.key === ' ') trigger(event);
+        });
+
+        rightSendForm.prepend(btn);
     }
 
     async function openReadingWindow(messageElement, event) {
@@ -1821,8 +1929,12 @@
 
     function installSettingsObserver() {
         hideClickToEditSetting();
+        ensureComposerExpandButton();
         settingsObserver?.disconnect();
         settingsObserver = new MutationObserver(records => {
+            if (!document.getElementById('sme_expand_composer')) {
+                ensureComposerExpandButton();
+            }
             const settingAdded = records.some(record => Array.from(record.addedNodes).some(node => {
                 if (!(node instanceof Element)) return false;
                 return node.id === 'click_to_edit' || node.matches?.('label[for="click_to_edit"]') || !!node.querySelector?.('#click_to_edit');
